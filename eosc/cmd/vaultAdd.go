@@ -36,7 +36,7 @@ var vaultAddCmd = &cobra.Command{
 
 		var newKeys []ecc.PublicKey
 		for _, privateKey := range privateKeys {
-			vault.AddPrivateKey(privateKey)
+			vault.AddEOSPrivateKey(privateKey)
 			newKeys = append(newKeys, privateKey.PublicKey())
 		}
 

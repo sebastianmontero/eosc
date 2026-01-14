@@ -5,6 +5,10 @@ import (
 	"fmt"
 	"os"
 
+	"encoding/hex"
+	"strings"
+
+	"github.com/ethereum/go-ethereum/crypto"
 	eos "github.com/sebastianmontero/eos-go"
 	"github.com/sebastianmontero/eos-go/ecc"
 )
@@ -21,7 +25,13 @@ type Vault struct {
 	SecretBoxWrap       string `json:"secretbox_wrap"`
 	SecretBoxCiphertext string `json:"secretbox_ciphertext"`
 
-	KeyBag *eos.KeyBag `json:"-"`
+	KeyBag  *eos.KeyBag `json:"-"`
+	EthKeys []string    `json:"-"`
+}
+
+type vaultContent struct {
+	Keys    []*ecc.PrivateKey `json:"keys"`
+	EthKeys []string          `json:"eth_keys"`
 }
 
 // type ShamirWrapping struct {
@@ -95,11 +105,67 @@ func (v *Vault) NewKeyPair() (pub ecc.PublicKey, err error) {
 	return
 }
 
-// AddPrivateKey appends the provided private key into the Vault's KeyBag
-func (v *Vault) AddPrivateKey(privateKey *ecc.PrivateKey) (pub ecc.PublicKey) {
+// NewEthKeyPair creates a new Ethereum keypair, saves the private key in
+// the Vault and returns the public address.
+func (v *Vault) NewEthKeyPair() (addr string, err error) {
+	key, err := crypto.GenerateKey()
+	if err != nil {
+		return "", err
+	}
+
+	keyBytes := crypto.FromECDSA(key)
+	keyHex := hex.EncodeToString(keyBytes)
+
+	return v.AddEthPrivateKey("0x" + keyHex)
+}
+
+// AddEOSPrivateKey appends the provided private key into the Vault's KeyBag
+func (v *Vault) AddEOSPrivateKey(privateKey *ecc.PrivateKey) (pub ecc.PublicKey) {
 	v.KeyBag.Keys = append(v.KeyBag.Keys, privateKey)
 	pub = privateKey.PublicKey()
 	return
+}
+
+func (v *Vault) AddPrivateKey(key string) (string, error) {
+	// Try parsing as EOS private key
+	if eosKey, err := ecc.NewPrivateKey(key); err == nil {
+		pub := v.AddEOSPrivateKey(eosKey)
+		return pub.String(), nil
+	}
+	// Fallback to Ethereum private key
+	return v.AddEthPrivateKey(key)
+}
+
+func (v *Vault) AddEthPrivateKey(privateKey string) (string, error) {
+	addr, err := v.GetEthAddressFromPrivateKey(privateKey)
+	if err != nil {
+		return "", err
+	}
+
+	v.EthKeys = append(v.EthKeys, privateKey)
+	return addr, nil
+}
+
+func (v *Vault) GetEthPrivateKeyByAddress(address string) (string, error) {
+	for _, key := range v.EthKeys {
+		addr, err := v.GetEthAddressFromPrivateKey(key)
+		if err != nil {
+			continue
+		}
+		if strings.EqualFold(addr, address) {
+			return key, nil
+		}
+	}
+	return "", fmt.Errorf("key not found for address: %s", address)
+}
+
+func (v *Vault) GetEthAddressFromPrivateKey(privateKey string) (string, error) {
+	privKey, err := crypto.HexToECDSA(strings.TrimPrefix(privateKey, "0x"))
+	if err != nil {
+		return "", fmt.Errorf("invalid private key: %s", err)
+	}
+	addr := crypto.PubkeyToAddress(privKey.PublicKey)
+	return addr.Hex(), nil
 }
 
 // PrintPublicKeys prints a PublicKey corresponding to each PrivateKey in the Vault's
@@ -115,6 +181,30 @@ func (v *Vault) PrintPrivateKeys() {
 	fmt.Printf("Private keys contained within (%d in total):\n", len(v.KeyBag.Keys))
 	for _, key := range v.KeyBag.Keys {
 		fmt.Printf("- %s (corresponds to %s)\n", key, key.PublicKey())
+	}
+}
+
+func (v *Vault) PrintEthPrivateKeys() {
+	fmt.Printf("Eth private keys contained within (%d in total):\n", len(v.EthKeys))
+	for _, key := range v.EthKeys {
+		addr, err := v.GetEthAddressFromPrivateKey(key)
+		if err != nil {
+			fmt.Printf("- %s (invalid key)\n", key)
+		} else {
+			fmt.Printf("- %s (corresponds to %s)\n", key, addr)
+		}
+	}
+}
+
+func (v *Vault) PrintEthPublicKeys() {
+	fmt.Printf("Eth public keys contained within (%d in total):\n", len(v.EthKeys))
+	for _, key := range v.EthKeys {
+		addr, err := v.GetEthAddressFromPrivateKey(key)
+		if err != nil {
+			fmt.Printf("- (invalid key)\n")
+		} else {
+			fmt.Printf("- %s\n", addr)
+		}
 	}
 }
 
@@ -146,16 +236,29 @@ func (v *Vault) Open(boxer SecretBoxer) error {
 		return err
 	}
 
-	err = json.Unmarshal(data, v.KeyBag)
+	var content vaultContent
+	err = json.Unmarshal(data, &content)
 	if err != nil {
-		return err
+		// Try to unmarshal as KeyBag for backward compatibility (only keys array)
+		err = json.Unmarshal(data, v.KeyBag)
+		if err != nil {
+			return err
+		}
+	} else {
+		v.KeyBag.Keys = content.Keys
+		v.EthKeys = content.EthKeys
 	}
 
 	return nil
 }
 
 func (v *Vault) Seal(boxer SecretBoxer) error {
-	payload, err := json.Marshal(v.KeyBag)
+	content := vaultContent{
+		Keys:    v.KeyBag.Keys,
+		EthKeys: v.EthKeys,
+	}
+
+	payload, err := json.Marshal(content)
 	if err != nil {
 		return err
 	}

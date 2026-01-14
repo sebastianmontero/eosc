@@ -60,7 +60,7 @@ You can then use this vault for the different eosc operations.`,
 			errorCheck("entering private key", err)
 
 			for _, privateKey := range privateKeys {
-				vault.AddPrivateKey(privateKey)
+				vault.AddEOSPrivateKey(privateKey)
 				newKeys = append(newKeys, privateKey.PublicKey())
 			}
 
